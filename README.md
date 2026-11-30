@@ -24,15 +24,19 @@ an `a`-prefixed async flavour: `declare_streams`, `publisher_connection`, `watch
 
 ### Publishing streams
 
-`lovekit.publish(...)` declares an app's streams and keeps them published:
+`lovekit.publish(...)` declares an app's streams and keeps them published. A stream is
+declared with lovekit's own GraphQL input for its kind (`VideoStreamInput`,
+`AudioStreamInput`, `DataStreamInput`), exactly as `declareStreams` takes it:
 
 ```python
-from lovekit import VideoStream, to_rgba
+from lovekit import VideoStreamInput, to_rgba
 
-async with lovekit.publish([VideoStream("camera", title="Main camera")]) as live:
-    print(live.streams)  # the declared streams (@lovekit/stream)
+camera = VideoStreamInput(key="camera", title="Main camera", max_framerate=10)
+
+async with lovekit.publish([camera]) as live:
+    print(live.stream(camera))  # the declared stream (@lovekit/stream)
     while True:
-        await live.video("camera").send(to_rgba(frame))  # (height, width, 4) uint8
+        await live[camera].send(to_rgba(frame))  # (height, width, 4) uint8
 ```
 
 - **The declaration is the app's whole set.** A stream keeps its id over restarts
@@ -46,26 +50,30 @@ async with lovekit.publish([VideoStream("camera", title="Main camera")]) as live
   and every track published again. When another process of the same agent connects, or
   the participant is removed, this one stops for good (`live.stopped`,
   `await live.wait_stopped()`) instead of taking the room back.
-- **Audio** is an `AudioStream("microphone")`, sent int16 samples.
+- **Audio** is an `AudioStreamInput(key="microphone")`, sent int16 samples.
+- **How a stream is sent is part of its declaration** (`max_framerate`, `max_bitrate`,
+  `sample_rate`, `channels`, `max_rate`); what is left out is the server's default.
 
 ### Data streams
 
 A data stream carries small arrays that change fast: a spectrum, a trace, a profile.
 
 ```python
-from lovekit import Axis, AxisType, Calibration, DataStream
+from lovekit import AxisInput, AxisType, CalibrationInput, DataFormatInput, DataStreamInput
 
-spectrum = DataStream(
-    "spectrum",
-    dtype="float16",
-    shape=(512,),
-    axes=[Axis("wavelength", AxisType.SPECTRUM)],
-    calibration=[Calibration("wavelength", unit="nm", scale=0.78, offset=400.0)],
-    unit="counts",
+spectrum = DataStreamInput(
+    key="spectrum",
+    format=DataFormatInput(
+        dtype="float16",
+        shape=(512,),
+        axes=(AxisInput(name="wavelength", type=AxisType.SPECTRUM),),
+        calibration=(CalibrationInput(axis="wavelength", unit="nm", scale=0.78, offset=400.0),),
+        unit="counts",
+    ),
 )
 
 async with lovekit.publish([spectrum]) as live:
-    feed = live.data("spectrum")
+    feed = live[spectrum]
     while True:
         await feed.wait_watched()  # nobody watching: nothing to measure
         await feed.send(read().astype("float16"))
@@ -77,7 +85,7 @@ async with lovekit.publish([spectrum]) as live:
 - **It is lossy and holds one value.** `send` never queues: a frame is sent, or it is
   the one that waits (for `max_rate`, or for the connection), and a newer one replaces it.
 - **The axes are named as mikro's coordinate systems name theirs** (name and semantic
-  type); what an axis measures is its `Calibration`, and `reference` names the space,
+  type); what an axis measures is its `CalibrationInput`, and `reference` names the space,
   so a stored spectrum of the same reference is in the same one.
 - **`watched`** is never false while someone watches; it may be true when nobody does.
 
@@ -92,10 +100,11 @@ hook:
 from dataclasses import dataclass, field
 
 from arkitekt import App, run
-from lovekit import Lovekit, VideoStream, to_rgba
+from lovekit import Lovekit, VideoStreamInput, to_rgba
 from lovekit.api.schema import Stream
 
 app = App("camera", "0.1.0")
+CAMERA = VideoStreamInput(key="camera")
 
 
 @app.state
@@ -112,10 +121,10 @@ def no_streams_yet() -> Live:
 
 @app.background
 async def stream_camera(lovekit: Lovekit, live: Live) -> None:
-    async with lovekit.publish([VideoStream("camera")]) as published:
+    async with lovekit.publish([CAMERA]) as published:
         live.streams = list(published.streams)
         while not published.stopped.is_set():
-            await published["camera"].send(to_rgba(grab_frame()))
+            await published[CAMERA].send(to_rgba(grab_frame()))
 
 
 if __name__ == "__main__":

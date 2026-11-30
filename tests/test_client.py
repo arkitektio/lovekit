@@ -110,11 +110,53 @@ async def test_asubscribe_goes_through_the_client() -> None:
     assert get_origin(events[0].stream).client is mine
 
 
-async def test_unset_arguments_are_still_sent() -> None:
-    """lovekit's wire behaviour, kept through the rewrite: no exclude_unset."""
+async def test_unset_arguments_are_left_out() -> None:
+    """The server applies its own default to what the caller did not set."""
     mine = client()
     await mine.aexecute(GetBoundStream, {"id": "stream-1"})
-    assert mine.rath.sent == [{"id": "stream-1", "note": None}]
+    assert mine.rath.sent == [{"id": "stream-1"}]
+
+
+def test_a_declaration_goes_out_tagged_with_its_kind() -> None:
+    """A stream input is sent under its kind, without what it left to the server."""
+    from lovekit import (
+        AudioStreamInput,
+        AxisInput,
+        AxisType,
+        CalibrationInput,
+        DataFormatInput,
+        DataStreamInput,
+        VideoStreamInput,
+    )
+    from lovekit.api.schema import DeclareStreamsMutation
+    from lovekit.publish import setting
+
+    spectrum = DataStreamInput(
+        key="spectrum",
+        format=DataFormatInput(
+            dtype="float16",
+            shape=(4,),
+            axes=(AxisInput(name="w", type=AxisType.SPECTRUM),),
+            calibration=(CalibrationInput(axis="w", unit="nm"),),
+        ),
+    )
+    camera = VideoStreamInput(key="camera", max_framerate=10)
+    variables = client()._serialize(
+        DeclareStreamsMutation,
+        {"input": {"streams": [spectrum, camera, AudioStreamInput(key="mic")]}},
+    )
+
+    streams = variables["input"]["streams"]
+    assert streams[0]["data"]["format"]["calibration"] == ({"axis": "w", "unit": "nm"},)
+    assert streams[1:] == (
+        {"video": {"key": "camera", "maxFramerate": 10.0}},
+        {"audio": {"key": "mic"}},
+    )
+    # What was left to the server is the schema's default here too.
+    assert (setting(spectrum, "max_rate"), setting(camera, "max_framerate")) == (
+        30.0,
+        10.0,
+    )
 
 
 def test_the_executor_is_the_client_and_takes_nothing_else() -> None:

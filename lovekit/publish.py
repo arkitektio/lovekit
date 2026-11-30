@@ -1,14 +1,16 @@
 """Publishing an agent's streams: declared once, kept live, given up only when replaced.
 
-An app that offers live sources (cameras, detectors, microphones, spectrometers) says which
-with :meth:`lovekit.Lovekit.publish`, and sends frames to them for as long as it runs::
+An app that offers live sources (cameras, detectors, microphones, spectrometers) declares them
+with lovekit's own inputs, and sends frames to them for as long as it runs::
 
-    spectrum = DataStream("spectrum", dtype="float16", shape=(512,), axes=[Axis("wavelength", AxisType.SPECTRUM)])
-    async with lovekit.publish([VideoStream("camera", title="Main camera"), spectrum]) as live:
-        state.streams = live.streams          # what the UI renders (@lovekit/stream)
+    spectrum = DataStreamInput(key="spectrum", format=DataFormatInput(
+        dtype="float16", shape=(512,), axes=(AxisInput(name="wavelength", type=AxisType.SPECTRUM),)))
+    camera = VideoStreamInput(key="camera", title="Main camera")
+    async with lovekit.publish([camera, spectrum]) as live:
+        state.camera = live.stream(camera)    # what the UI renders (@lovekit/stream)
         while True:
-            await live.video("camera").send(rgba)     # an (height, width, 4) uint8 array
-            await live.data("spectrum").send(values)  # an array as declared
+            await live[camera].send(rgba)     # an (height, width, 4) uint8 array
+            await live[spectrum].send(values) # an array as declared
 
 The declaration is the agent's whole set (``declareStreams``): a stream keeps its id over
 restarts, and one the app no longer names is removed. So one process publishes once at a
@@ -34,27 +36,23 @@ lovekit hands out. The connection is kept:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-import math
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
 from types import TracebackType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 import numpy as np
 from rath.operation import GraphQLException
 
 from lovekit import frames
 from lovekit.api.schema import (
-    AxisInput,
-    AxisType,
-    CalibrationInput,
-    DataFormatInput,
+    AudioStreamInput,
+    DataStreamInput,
+    GraphQLDefault,
     Stream,
-    StreamDeclarationInput,
-    StreamKind,
     Transport,
-    VideoFormatInput,
+    VideoStreamInput,
 )
 
 if TYPE_CHECKING:
@@ -69,140 +67,19 @@ RESEND_INTERVAL = 0.5
 MAX_BACKOFF = 30.0
 
 
-@dataclass(frozen=True)
-class VideoStream:
-    """A video stream to offer: a camera, a detector.
-
-    ``axes`` (e.g. y, x, c), ``calibration`` and ``reference`` say where its pixels are, so a
-    viewer can place the frames beside stored data of the same reference.
-    """
-
-    key: str
-    """The agent's own name for it, the same on every start: the track's name."""
-    title: str | None = None
-    description: str | None = None
-    max_framerate: float = 15.0
-    max_bitrate: int = 3_000_000
-    axes: Sequence[Axis] = ()
-    calibration: Sequence[Calibration] = ()
-    reference: str | None = None
-
-    def __post_init__(self) -> None:
-        if (self.calibration or self.reference) and not self.axes:
-            raise ValueError(f"{self.key}: a calibration or reference needs axes")
-
-    @property
-    def kind(self) -> StreamKind:
-        return StreamKind.VIDEO
-
-    def video_format(self) -> VideoFormatInput | None:
-        if not self.axes:
-            return None
-        return VideoFormatInput(
-            axes=_axes(self.axes),
-            calibration=_calibration(self.calibration),
-            reference=self.reference,
-        )
+Declaration = VideoStreamInput | AudioStreamInput | DataStreamInput
+"""One stream to offer, as ``declareStreams`` takes it."""
 
 
-@dataclass(frozen=True)
-class AudioStream:
-    """An audio stream to offer: a microphone."""
-
-    key: str
-    """The agent's own name for it, the same on every start: the track's name."""
-    title: str | None = None
-    description: str | None = None
-    sample_rate: int = 48_000
-    num_channels: int = 1
-
-    @property
-    def kind(self) -> StreamKind:
-        return StreamKind.AUDIO
-
-
-@dataclass(frozen=True)
-class Axis:
-    """One axis of a data stream's frames, named as mikro's coordinate systems name theirs."""
-
-    name: str
-    type: AxisType
-
-
-@dataclass(frozen=True)
-class Calibration:
-    """What a step along an axis measures: position = offset + scale * index, in unit."""
-
-    axis: str
-    unit: str
-    scale: float = 1.0
-    offset: float = 0.0
-
-
-@dataclass(frozen=True)
-class DataStream:
-    """A stream of values to offer: a spectrum, a trace, a small profile.
-
-    A frame is one array of ``dtype`` and ``shape``, at most 1024 bytes
-    (:data:`lovekit.frames.MAX_FRAME_BYTES`): 512 float16 values, 256 float32.
-    """
-
-    key: str
-    """The agent's own name for it, the same on every start."""
-    dtype: str
-    """The type of one value, as numpy names it."""
-    shape: tuple[int, ...]
-    axes: Sequence[Axis]
-    """One per dimension of the shape, in its order."""
-    title: str | None = None
-    description: str | None = None
-    calibration: Sequence[Calibration] = ()
-    unit: str | None = None
-    """The unit of the values themselves."""
-    reference: str | None = None
-    """The space the axes are in, named as mikro names a coordinate system's reference."""
-    max_rate: float = 30.0
-    """The most frames a second that are sent; one sent sooner replaces the one waiting."""
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "shape", tuple(self.shape))
-        size = math.prod(self.shape) * np.dtype(self.dtype).itemsize
-        if size > frames.MAX_FRAME_BYTES:
-            raise ValueError(
-                f"{self.key}: a frame of {size} bytes is more than the {frames.MAX_FRAME_BYTES} a data stream carries; send fewer or smaller values"
-            )
-        if len(self.axes) != len(self.shape):
-            raise ValueError(
-                f"{self.key}: {len(self.shape)} dimensions, but {len(self.axes)} axes"
-            )
-
-    @property
-    def kind(self) -> StreamKind:
-        return StreamKind.DATA
-
-    def format(self) -> DataFormatInput:
-        return DataFormatInput(
-            dtype=self.dtype,
-            shape=self.shape,
-            axes=_axes(self.axes),
-            calibration=_calibration(self.calibration),
-            unit=self.unit,
-            reference=self.reference,
-        )
-
-
-def _axes(axes: Sequence[Axis]) -> tuple[AxisInput, ...]:
-    return tuple(AxisInput(name=axis.name, type=axis.type) for axis in axes)
-
-
-def _calibration(calibration: Sequence[Calibration]) -> tuple[CalibrationInput, ...]:
-    return tuple(
-        CalibrationInput(axis=c.axis, unit=c.unit, scale=c.scale, offset=c.offset)
-        for c in calibration
-    )
-
-
-Declaration = VideoStream | AudioStream | DataStream
+def setting(declaration: Declaration, name: str) -> float:
+    """A send setting of ``declaration``: as given, else the schema's default for it."""
+    value = getattr(declaration, name)
+    if value is not None:
+        return value
+    for marker in type(declaration).model_fields[name].metadata:
+        if isinstance(marker, GraphQLDefault):
+            return json.loads(str(marker.value))
+    raise ValueError(f"{declaration.key}: {name} has no default")
 
 
 def to_rgba(frame: np.ndarray) -> np.ndarray:
@@ -233,9 +110,9 @@ def to_rgba(frame: np.ndarray) -> np.ndarray:
 
 
 class VideoTrack:
-    """The track of one video stream: what ``live.video(key)`` is."""
+    """The track of one video stream: what ``live[declaration]`` is."""
 
-    def __init__(self, declaration: VideoStream, live: LiveStreams) -> None:
+    def __init__(self, declaration: VideoStreamInput, live: LiveStreams) -> None:
         self.declaration = declaration
         self._live = live
         self._session: Session | None = None
@@ -273,8 +150,8 @@ class VideoTrack:
                     self.key,
                     width,
                     height,
-                    self.declaration.max_framerate,
-                    self.declaration.max_bitrate,
+                    setting(self.declaration, "max_framerate"),
+                    int(setting(self.declaration, "max_bitrate")),
                 )
             self._sink.push(frame)
             self._sent_at = asyncio.get_running_loop().time()
@@ -302,9 +179,9 @@ class VideoTrack:
 
 
 class AudioTrack:
-    """The track of one audio stream: what ``live.audio(key)`` is."""
+    """The track of one audio stream: what ``live[declaration]`` is."""
 
-    def __init__(self, declaration: AudioStream, live: LiveStreams) -> None:
+    def __init__(self, declaration: AudioStreamInput, live: LiveStreams) -> None:
         self.declaration = declaration
         self._live = live
         self._sink: AudioSink | None = None
@@ -317,7 +194,7 @@ class AudioTrack:
     async def send(self, samples: np.ndarray) -> None:
         """Send int16 samples, (samples,) or (samples, channels). Dropped while the connection is away."""
         data = np.asarray(samples, dtype=np.int16)
-        channels = self.declaration.num_channels
+        channels = int(setting(self.declaration, "channels"))
         if data.ndim == 1:
             data = data.reshape(-1, 1)
         if data.shape[1] != channels:
@@ -334,7 +211,9 @@ class AudioTrack:
         await self._detach()
         async with self._lock:
             self._sink = await session.audio(
-                self.key, self.declaration.sample_rate, self.declaration.num_channels
+                self.key,
+                int(setting(self.declaration, "sample_rate")),
+                int(setting(self.declaration, "channels")),
             )
 
     async def _detach(self) -> None:
@@ -345,12 +224,14 @@ class AudioTrack:
 
 
 class DataTrack:
-    """The track of one data stream: what ``live.data(key)`` is."""
+    """The track of one data stream: what ``live[declaration]`` is."""
 
-    def __init__(self, declaration: DataStream, live: LiveStreams) -> None:
+    def __init__(self, declaration: DataStreamInput, live: LiveStreams) -> None:
         self.declaration = declaration
         self._live = live
-        self._dtype = np.dtype(declaration.dtype)
+        self._dtype = np.dtype(declaration.format.dtype)
+        self._shape = tuple(declaration.format.shape)
+        self._interval = 1.0 / setting(declaration, "max_rate")
         self._sink: DataSink | None = None
         self._packet: bytes | None = None
         self._sequence = 0
@@ -377,17 +258,14 @@ class DataTrack:
         for the connection to be back), where a newer one replaces it.
         """
         data = np.asarray(values)
-        if data.dtype != self._dtype or data.shape != self.declaration.shape:
+        if data.dtype != self._dtype or data.shape != self._shape:
             raise ValueError(
-                f"A frame of {self.key} is {self.declaration.shape} {self._dtype}, not {data.shape} {data.dtype}"
+                f"A frame of {self.key} is {self._shape} {self._dtype}, not {data.shape} {data.dtype}"
             )
         self._sequence += 1
         self._packet = frames.encode(self._sequence, data)
         self._waiting = True
-        if (
-            asyncio.get_running_loop().time() - self._sent_at
-            >= 1.0 / self.declaration.max_rate
-        ):
+        if asyncio.get_running_loop().time() - self._sent_at >= self._interval:
             self._flush()
 
     def _flush(self) -> None:
@@ -399,9 +277,7 @@ class DataTrack:
 
     async def _resend_if_idle(self) -> None:
         idle = asyncio.get_running_loop().time() - self._sent_at
-        if idle >= (
-            1.0 / self.declaration.max_rate if self._waiting else RESEND_INTERVAL
-        ):
+        if idle >= (self._interval if self._waiting else RESEND_INTERVAL):
             self._flush()
 
     async def _attach(self, session: Session) -> None:
@@ -419,9 +295,9 @@ Track = VideoTrack | AudioTrack | DataTrack
 
 
 def _track(declaration: Declaration, live: LiveStreams) -> Track:
-    if isinstance(declaration, VideoStream):
+    if isinstance(declaration, VideoStreamInput):
         return VideoTrack(declaration, live)
-    if isinstance(declaration, AudioStream):
+    if isinstance(declaration, AudioStreamInput):
         return AudioTrack(declaration, live)
     return DataTrack(declaration, live)
 
@@ -429,8 +305,8 @@ def _track(declaration: Declaration, live: LiveStreams) -> Track:
 class LiveStreams:
     """An agent's declared streams while they are published: what ``lovekit.publish(...)`` gives.
 
-    ``live.streams`` are the declared streams (hand them to a state for the UI);
-    ``live.video(key)``, ``live.audio(key)`` and ``live.data(key)`` are the tracks to send to.
+    ``live.stream(declaration)`` is a declared stream (hand it to a state for the UI), and
+    ``live[declaration]`` its track to send to.
     """
 
     def __init__(self, lovekit: Lovekit, declarations: Sequence[Declaration]) -> None:
@@ -460,29 +336,23 @@ class LiveStreams:
         self._tasks: list[asyncio.Task[None]] = []
         self._closing = False
 
-    def __getitem__(self, key: str) -> Track:
-        return self._tracks[key]
-
-    def video(self, key: str) -> VideoTrack:
-        """The video track of ``key``."""
-        track = self._tracks[key]
-        if not isinstance(track, VideoTrack):
-            raise TypeError(f"{key} is not a video stream")
+    @overload
+    def __getitem__(self, declaration: VideoStreamInput) -> VideoTrack: ...
+    @overload
+    def __getitem__(self, declaration: AudioStreamInput) -> AudioTrack: ...
+    @overload
+    def __getitem__(self, declaration: DataStreamInput) -> DataTrack: ...
+    def __getitem__(self, declaration: Declaration) -> Track:
+        """The track of ``declaration``."""
+        track = self._tracks.get(declaration.key)
+        if track is None or track.declaration != declaration:
+            raise KeyError(f"{declaration.key} is not declared here as given")
         return track
 
-    def audio(self, key: str) -> AudioTrack:
-        """The audio track of ``key``."""
-        track = self._tracks[key]
-        if not isinstance(track, AudioTrack):
-            raise TypeError(f"{key} is not an audio stream")
-        return track
-
-    def data(self, key: str) -> DataTrack:
-        """The data track of ``key``."""
-        track = self._tracks[key]
-        if not isinstance(track, DataTrack):
-            raise TypeError(f"{key} is not a data stream")
-        return track
+    def stream(self, declaration: Declaration) -> Stream:
+        """``declaration`` as lovekit keeps it."""
+        key = self[declaration].key
+        return next(stream for stream in self.streams if stream.key == key)
 
     async def wait_connected(self, timeout: float | None = None) -> None:
         """Until joined (again)."""
@@ -513,23 +383,7 @@ class LiveStreams:
                 backoff = min(backoff * 2, MAX_BACKOFF)
 
     async def _declare(self) -> None:
-        self.streams = await self._lovekit.adeclare_streams(
-            [
-                StreamDeclarationInput(
-                    key=declaration.key,
-                    title=declaration.title or declaration.key,
-                    kind=declaration.kind,
-                    description=declaration.description,
-                    format=declaration.format()
-                    if isinstance(declaration, DataStream)
-                    else None,
-                    video_format=declaration.video_format()
-                    if isinstance(declaration, VideoStream)
-                    else None,
-                )
-                for declaration in self._declarations
-            ]
-        )
+        self.streams = await self._lovekit.adeclare_streams(self._declarations)
 
     def _watchers(self, count: int) -> None:
         if count:
@@ -656,9 +510,11 @@ class LiveStreams:
 
 
 def declarations(streams: Iterable[Declaration]) -> list[Declaration]:
-    """``streams`` as a list, each a :class:`VideoStream`, an :class:`AudioStream` or a :class:`DataStream`."""
+    """``streams`` as a list, each a video, audio or data stream input."""
     listed = list(streams)
     for stream in listed:
-        if not isinstance(stream, (VideoStream, AudioStream, DataStream)):
+        if not isinstance(
+            stream, (VideoStreamInput, AudioStreamInput, DataStreamInput)
+        ):
             raise TypeError(f"Not a stream declaration: {stream!r}")
     return listed

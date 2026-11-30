@@ -93,9 +93,10 @@ class Lovekit(Composition, LovekitApi):
     def publish(self, streams: "Iterable[Declaration]") -> "LiveStreams":
         """Offer exactly these streams as this app's agent, and keep them published.
 
-        ``async with lovekit.publish([VideoStream("camera")]) as live:`` declares them,
-        joins as the agent's publisher (again, whenever the connection drops) and gives the
-        tracks to send to (``live.video("camera")``). See :mod:`lovekit.publish`.
+        ``async with lovekit.publish([camera]) as live:``, ``camera`` a
+        ``VideoStreamInput``, declares them, joins as the agent's publisher (again, whenever
+        the connection drops) and gives the tracks to send to (``live[camera]``). See
+        :mod:`lovekit.publish`.
 
         The declaration is the agent's whole set, so a client publishes once at a time:
         a second ``publish`` while the first is open raises.
@@ -129,8 +130,10 @@ class Lovekit(Composition, LovekitApi):
     def _serialize(
         self, operation: type[TOperation], variables: dict[str, Any]
     ) -> dict[str, Any]:
-        # lovekit sends every argument, set or not (no exclude_unset), as it always has.
-        return operation.Arguments(**variables).model_dump(by_alias=True)
+        # What the caller did not set is left out: the server applies its default.
+        return operation.Arguments(**variables).model_dump(
+            by_alias=True, exclude_unset=True
+        )
 
     def execute(
         self, operation: type[TOperation], variables: dict[str, Any]

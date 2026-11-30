@@ -1,34 +1,44 @@
 import builtins
+from collections.abc import Iterable
 from enum import Enum
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    WrapSerializer,
+)
 from rath.scalars import ID, IDCoercible
-from typing import Annotated, ClassVar, Iterable, Literal
+from typing import Annotated, ClassVar, Literal
 
 
 class GraphQLDefault:
     """Records a GraphQL field schema default value. The client omits the field so the server applies its own default; this preserves the value for introspection."""
 
-    def __init__(self, value):
+    def __init__(self, value: object) -> None:
         self.value = value
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "GraphQLDefault(" + repr(self.value) + ")"
 
 
 class UnsetType:
     """Sentinel for arguments the caller did not provide. Such fields are omitted on serialization so the GraphQL server applies its own default."""
 
-    _instance = None
+    _instance: "UnsetType | None" = None
 
-    def __new__(cls):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-        return cls._instance
+    def __new__(cls) -> "UnsetType":
+        instance = cls._instance
+        if instance is None:
+            instance = super().__new__(cls)
+            cls._instance = instance
+        return instance
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "UNSET"
 
-    def __bool__(self):
+    def __bool__(self) -> bool:
         return False
 
 
@@ -65,6 +75,30 @@ class Transport(str, Enum):
 
     LIVEKIT = "LIVEKIT"
     __str__ = str.__str__
+
+
+class AudioStreamInput(BaseModel):
+    """An audio stream an agent offers: a microphone"""
+
+    key: str = Field(
+        description="The agent's own name for the stream, the same on every start; its track is published under this name"
+    )
+    title: str | None = Field(
+        default=None, description="What the stream is called; the key when not given"
+    )
+    description: str | None = Field(default=None, description="What the stream carries")
+    sample_rate: Annotated[int | None, GraphQLDefault("48000")] = Field(
+        validation_alias=AliasChoices("sample_rate", "sampleRate"),
+        serialization_alias="sampleRate",
+        default=None,
+        description="Samples a second, per channel",
+    )
+    "Samples a second, per channel\nDefault: 48000"
+    channels: Annotated[int | None, GraphQLDefault("1")] = Field(
+        default=None, description="The number of channels"
+    )
+    "The number of channels\nDefault: 1"
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
 
 class AxisInput(BaseModel):
@@ -117,6 +151,27 @@ class DataFormatInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class DataStreamInput(BaseModel):
+    """A data stream an agent offers: a spectrum, a trace, a small profile"""
+
+    key: str = Field(
+        description="The agent's own name for the stream, the same on every start; its track is published under this name"
+    )
+    format: DataFormatInput = Field(description="What a frame holds")
+    title: str | None = Field(
+        default=None, description="What the stream is called; the key when not given"
+    )
+    description: str | None = Field(default=None, description="What the stream shows")
+    max_rate: Annotated[float | None, GraphQLDefault("30.0")] = Field(
+        validation_alias=AliasChoices("max_rate", "maxRate"),
+        serialization_alias="maxRate",
+        default=None,
+        description="The most frames a second the publisher sends; a newer frame replaces a waiting one",
+    )
+    "The most frames a second the publisher sends; a newer frame replaces a waiting one\nDefault: 30.0"
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
 class DeclareStreamsInput(BaseModel):
     """Every stream an agent offers"""
 
@@ -130,33 +185,6 @@ class OffsetPaginationInput(BaseModel):
     offset: Annotated[int | None, GraphQLDefault("0")] = None
     "Default: 0"
     limit: int | None = None
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-
-class StreamDeclarationInput(BaseModel):
-    """One stream an agent offers"""
-
-    key: str = Field(
-        description="The agent's own name for the stream, the same on every start; its LiveKit track is published under this name"
-    )
-    title: str | None = Field(
-        default=None, description="What the stream is called; the key when not given"
-    )
-    kind: Annotated[StreamKind | None, GraphQLDefault("VIDEO")] = Field(
-        default=None, description="Whether it is video, audio or data"
-    )
-    "Whether it is video, audio or data\nDefault: VIDEO"
-    description: str | None = Field(default=None, description="What the stream shows")
-    format: DataFormatInput | None = Field(
-        default=None,
-        description="What a frame holds: needed for a data stream, refused for any other",
-    )
-    video_format: "VideoFormatInput | None" = Field(
-        validation_alias=AliasChoices("video_format", "videoFormat"),
-        serialization_alias="videoFormat",
-        default=None,
-        description="Where a frame's pixels are: optional for a video stream, refused for any other",
-    )
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
@@ -238,6 +266,36 @@ class VideoFormatInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class VideoStreamInput(BaseModel):
+    """A video stream an agent offers: a camera, a detector"""
+
+    key: str = Field(
+        description="The agent's own name for the stream, the same on every start; its track is published under this name"
+    )
+    title: str | None = Field(
+        default=None, description="What the stream is called; the key when not given"
+    )
+    description: str | None = Field(default=None, description="What the stream shows")
+    format: VideoFormatInput | None = Field(
+        default=None, description="Where a frame's pixels are"
+    )
+    max_framerate: Annotated[float | None, GraphQLDefault("15.0")] = Field(
+        validation_alias=AliasChoices("max_framerate", "maxFramerate"),
+        serialization_alias="maxFramerate",
+        default=None,
+        description="The most frames a second the publisher sends",
+    )
+    "The most frames a second the publisher sends\nDefault: 15.0"
+    max_bitrate: Annotated[int | None, GraphQLDefault("3000000")] = Field(
+        validation_alias=AliasChoices("max_bitrate", "maxBitrate"),
+        serialization_alias="maxBitrate",
+        default=None,
+        description="The most bits a second the publisher sends",
+    )
+    "The most bits a second the publisher sends\nDefault: 3000000"
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
 class WatchAgentInput(BaseModel):
     """The agent whose streams to watch"""
 
@@ -250,6 +308,36 @@ class WatchStreamInput(BaseModel):
 
     stream: ID
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+def _serialize_stream_declaration_input(
+    value: VideoStreamInput | AudioStreamInput | DataStreamInput,
+    handler: SerializerFunctionWrapHandler,
+) -> dict[str, object]:
+    """Wire serializer for the @oneOf input 'StreamDeclarationInput': wraps the
+    serialized member under its field tag."""
+    tags = {
+        VideoStreamInput: "video",
+        AudioStreamInput: "audio",
+        DataStreamInput: "data",
+    }
+    tag = tags.get(type(value))
+    if tag is None:
+        for member_class, member_tag in tags.items():
+            if isinstance(value, member_class):
+                tag = member_tag
+                break
+    if tag is None:
+        raise ValueError(
+            f"{type(value)!r} is not a member of the @oneOf input 'StreamDeclarationInput'"
+        )
+    return {tag: handler(value)}
+
+
+StreamDeclarationInput = Annotated[
+    VideoStreamInput | AudioStreamInput | DataStreamInput,
+    WrapSerializer(_serialize_stream_declaration_input),
+]
 
 
 class Connection(BaseModel):
@@ -675,7 +763,7 @@ class LovekitApi:
         Offer exactly these streams as the caller's agent: undeclared ones are removed, unchanged ones untouched
 
         Args:
-            streams: One stream an agent offers (required) (list) (required)
+            streams: One stream an agent offers: exactly one of its kinds (required) (list) (required)
 
         Returns:
             list[Stream]
@@ -694,7 +782,7 @@ class LovekitApi:
         Offer exactly these streams as the caller's agent: undeclared ones are removed, unchanged ones untouched
 
         Args:
-            streams: One stream an agent offers (required) (list) (required)
+            streams: One stream an agent offers: exactly one of its kinds (required) (list) (required)
 
         Returns:
             list[Stream]
@@ -1031,5 +1119,4 @@ class LovekitApi:
 
 
 DeclareStreamsInput.model_rebuild()
-StreamDeclarationInput.model_rebuild()
 StreamFilter.model_rebuild()

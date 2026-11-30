@@ -1,24 +1,27 @@
-from .api.schema import AxisType
-from .lovekit import Lovekit
-from .publish import (
-    AudioStream,
-    Axis,
-    Calibration,
-    DataStream,
-    LiveStreams,
-    VideoStream,
-    to_rgba,
+from .api.schema import (
+    AudioStreamInput,
+    AxisInput,
+    AxisType,
+    CalibrationInput,
+    DataFormatInput,
+    DataStreamInput,
+    VideoFormatInput,
+    VideoStreamInput,
 )
+from .lovekit import Lovekit
+from .publish import LiveStreams, to_rgba
 
 __all__ = [
-    "AudioStream",
-    "Axis",
+    "AudioStreamInput",
+    "AxisInput",
     "AxisType",
-    "Calibration",
-    "DataStream",
+    "CalibrationInput",
+    "DataFormatInput",
+    "DataStreamInput",
     "LiveStreams",
     "Lovekit",
-    "VideoStream",
+    "VideoFormatInput",
+    "VideoStreamInput",
     "to_rgba",
 ]
 

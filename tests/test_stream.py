@@ -18,8 +18,16 @@ from livekit.protocol.room import (
     RoomParticipantIdentity,
 )
 
-from lovekit import AudioStream, Axis, AxisType, Calibration, DataStream, VideoStream
-from lovekit.api.schema import StreamDeclarationInput, StreamKind, Transport
+from lovekit import (
+    AudioStreamInput,
+    AxisInput,
+    AxisType,
+    CalibrationInput,
+    DataFormatInput,
+    DataStreamInput,
+    VideoStreamInput,
+)
+from lovekit.api.schema import StreamKind, Transport
 from lovekit.lovekit import Lovekit
 from lovekit.publish import LiveStreams
 from tests.conftest import LIVEKIT_KEY, LIVEKIT_SECRET
@@ -29,6 +37,7 @@ pytestmark = [pytest.mark.integration]
 T = TypeVar("T")
 
 FRAME = np.zeros((32, 48, 4), dtype=np.uint8)
+CAMERA = VideoStreamInput(key="camera")
 
 
 async def _eventually(
@@ -63,7 +72,7 @@ async def test_declaring_without_publishing_offers_the_streams(
     lovekit: Lovekit,
 ) -> None:
     streams = await lovekit.adeclare_streams(
-        [StreamDeclarationInput(key="idle", title="Idle", kind=StreamKind.VIDEO)]
+        [VideoStreamInput(key="idle", title="Idle")]
     )
     assert [(s.key, s.title, s.kind) for s in streams] == [
         ("idle", "Idle", StreamKind.VIDEO)
@@ -78,15 +87,18 @@ async def test_declaring_without_publishing_offers_the_streams(
 async def test_a_published_stream_is_live_and_comes_back_with_its_id(
     agent: Lovekit,
 ) -> None:
-    declared = [VideoStream("camera", title="Camera"), AudioStream("microphone")]
+    declared = [
+        VideoStreamInput(key="camera", title="Camera"),
+        AudioStreamInput(key="microphone"),
+    ]
     async with agent.publish(declared) as live:
         assert [(s.key, s.kind) for s in live.streams] == [
             ("camera", StreamKind.VIDEO),
             ("microphone", StreamKind.AUDIO),
         ]
-        camera = live.streams[0]
+        camera = live.stream(declared[0])
         await live.wait_connected(timeout=20)
-        await live.video("camera").send(FRAME)
+        await live[declared[0]].send(FRAME)
         assert await _eventually(lambda: _live(agent, camera.id), True) is True
         first_ids = [s.id for s in live.streams]
     assert await _eventually(lambda: _live(agent, camera.id), False) is False
@@ -96,29 +108,36 @@ async def test_a_published_stream_is_live_and_comes_back_with_its_id(
         assert [s.id for s in again.streams] == first_ids
 
 
-def _spectrum(max_rate: float = 30.0) -> DataStream:
-    return DataStream(
-        "spectrum",
-        dtype="float16",
-        shape=(512,),
-        axes=[Axis("wavelength", AxisType.SPECTRUM)],
-        calibration=[Calibration("wavelength", unit="nm", scale=0.78, offset=400.0)],
-        unit="counts",
+def _spectrum(max_rate: float = 30.0) -> DataStreamInput:
+    return DataStreamInput(
+        key="spectrum",
+        format=DataFormatInput(
+            dtype="float16",
+            shape=(512,),
+            axes=(AxisInput(name="wavelength", type=AxisType.SPECTRUM),),
+            calibration=(
+                CalibrationInput(
+                    axis="wavelength", unit="nm", scale=0.78, offset=400.0
+                ),
+            ),
+            unit="counts",
+        ),
         max_rate=max_rate,
     )
 
 
 async def test_a_data_stream_reaches_who_watches_it(agent: Lovekit) -> None:
     values = np.linspace(0, 1, 512, dtype=np.float16)
-    async with agent.publish([_spectrum()]) as live:
-        [stream] = live.streams
+    spectrum = _spectrum()
+    async with agent.publish([spectrum]) as live:
+        stream = live.stream(spectrum)
         assert stream.kind == StreamKind.DATA
         assert stream.format is not None and (
             stream.format.dtype,
             stream.format.shape,
         ) == ("float16", (512,))
         await live.wait_connected(timeout=20)
-        feed = live.data("spectrum")
+        feed = live[spectrum]
         assert feed.watched is False
         await feed.send(values)
         assert await _eventually(lambda: _live(agent, stream.id), True) is True
@@ -138,10 +157,11 @@ async def test_a_data_stream_reaches_who_watches_it(agent: Lovekit) -> None:
 
 async def test_a_data_stream_holds_one_value(agent: Lovekit) -> None:
     """Sent faster than its rate, a stream skips: the value that waits is replaced, never queued."""
-    async with agent.publish([_spectrum(max_rate=2.0)]) as live:
-        [stream] = live.streams
+    spectrum = _spectrum(max_rate=2.0)
+    async with agent.publish([spectrum]) as live:
+        stream = live.stream(spectrum)
         await live.wait_connected(timeout=20)
-        feed = live.data("spectrum")
+        feed = live[spectrum]
         await feed.send(np.zeros(512, dtype=np.float16))
         async with agent.watch(stream) as received:
             assert (await asyncio.wait_for(anext(received), 15)).sequence == 1
@@ -160,10 +180,11 @@ async def test_a_data_stream_holds_one_value(agent: Lovekit) -> None:
 
 async def test_a_data_stream_comes_back_with_its_last_value(agent: Lovekit) -> None:
     values = np.arange(512, dtype=np.float16)
-    async with agent.publish([_spectrum()]) as live:
-        [stream] = live.streams
+    spectrum = _spectrum()
+    async with agent.publish([spectrum]) as live:
+        stream = live.stream(spectrum)
         await live.wait_connected(timeout=20)
-        await live.data("spectrum").send(values)
+        await live[spectrum].send(values)
         assert await _eventually(lambda: _live(agent, stream.id), True) is True
 
         # The room goes away under the agent: joined again, the track is there again.
@@ -184,17 +205,18 @@ async def test_a_data_stream_comes_back_with_its_last_value(agent: Lovekit) -> N
 
 
 async def test_a_track_follows_the_frame_size(agent: Lovekit) -> None:
-    async with agent.publish([VideoStream("resizing")]) as live:
+    resizing = VideoStreamInput(key="resizing")
+    async with agent.publish([resizing]) as live:
         await live.wait_connected(timeout=20)
-        await live.video("resizing").send(FRAME)
-        await live.video("resizing").send(np.zeros((64, 64, 4), dtype=np.uint8))
+        await live[resizing].send(FRAME)
+        await live[resizing].send(np.zeros((64, 64, 4), dtype=np.uint8))
         assert await _eventually(lambda: _live(agent, live.streams[0].id), True) is True
 
 
 async def test_a_dropped_room_is_joined_again(agent: Lovekit) -> None:
-    async with agent.publish([VideoStream("camera")]) as live:
+    async with agent.publish([CAMERA]) as live:
         await live.wait_connected(timeout=20)
-        await live.video("camera").send(FRAME)
+        await live[CAMERA].send(FRAME)
         stream = live.streams[0]
         assert await _eventually(lambda: _live(agent, stream.id), True) is True
 
@@ -217,13 +239,13 @@ async def test_a_newer_process_of_the_agent_takes_over_and_the_old_one_stops(
     agent: Lovekit,
 ) -> None:
     newer = Lovekit(rath=agent.rath, livekit=agent.livekit)
-    async with agent.publish([VideoStream("camera")]) as old:
+    async with agent.publish([CAMERA]) as old:
         await old.wait_connected(timeout=20)
-        await old.video("camera").send(FRAME)
+        await old[CAMERA].send(FRAME)
 
-        async with newer.publish([VideoStream("camera")]) as new:
+        async with newer.publish([CAMERA]) as new:
             await new.wait_connected(timeout=20)
-            await new.video("camera").send(FRAME)
+            await new[CAMERA].send(FRAME)
 
             assert (
                 await asyncio.wait_for(old.wait_stopped(), 15)
@@ -246,11 +268,11 @@ async def test_a_newer_process_of_the_agent_takes_over_and_the_old_one_stops(
                 (f"agent-{new.streams[0].agent.id}", ["camera"])
             ]
             # Sending to the stopped one does nothing.
-            await old.video("camera").send(FRAME)
+            await old[CAMERA].send(FRAME)
 
 
 async def test_a_removed_agent_stops(agent: Lovekit) -> None:
-    async with agent.publish([VideoStream("camera")]) as live:
+    async with agent.publish([CAMERA]) as live:
         await live.wait_connected(timeout=20)
         client = _livekit(agent)
         try:
@@ -268,11 +290,11 @@ async def test_a_removed_agent_stops(agent: Lovekit) -> None:
 
 
 async def test_an_agent_publishes_once_at_a_time(agent: Lovekit) -> None:
-    async with agent.publish([VideoStream("camera")]):
+    async with agent.publish([CAMERA]):
         with pytest.raises(RuntimeError):
-            agent.publish([VideoStream("other")])
+            agent.publish([VideoStreamInput(key="other")])
     # Closed, it may publish again.
-    async with agent.publish([VideoStream("camera")]):
+    async with agent.publish([CAMERA]):
         pass
 
 
@@ -282,13 +304,13 @@ async def test_a_refused_declaration_raises_and_frees_the_client(
     from rath.operation import GraphQLException
 
     with pytest.raises(GraphQLException):
-        async with agent.publish([VideoStream(" ")]):
+        async with agent.publish([VideoStreamInput(key=" ")]):
             pass
     # Nothing holds the client: it publishes what lovekit accepts.
-    async with agent.publish([VideoStream("camera")]) as live:
+    async with agent.publish([CAMERA]) as live:
         assert [s.key for s in live.streams] == ["camera"]
 
 
 async def test_a_key_is_declared_once(agent: Lovekit) -> None:
     with pytest.raises(ValueError):
-        agent.publish([VideoStream("camera"), AudioStream("camera")])
+        agent.publish([CAMERA, AudioStreamInput(key="camera")])

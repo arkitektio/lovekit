@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from lovekit import Axis, AxisType, DataStream, frames, to_rgba
+from lovekit import frames, to_rgba
 
 
 def detector_frame(height: int = 8, width: int = 6) -> np.ndarray:
@@ -46,16 +46,6 @@ def test_a_data_frame_reads_back_as_it_was_sent() -> None:
     frame = frames.decode(packet, "float16", (512,))
     assert frame.sequence == 7 and frame.sent_at_us > 0
     assert (frame.values == values).all()
-
-
-def test_a_data_stream_of_more_than_a_packet_is_refused() -> None:
-    with pytest.raises(ValueError, match="2048 bytes"):
-        DataStream(
-            "spectrum",
-            dtype="float32",
-            shape=(512,),
-            axes=[Axis("wavelength", AxisType.SPECTRUM)],
-        )
 
 
 #: One frame as it is on the wire: sequence 42, sent at 1795000000123456 us, float16 values

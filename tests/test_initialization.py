@@ -6,7 +6,6 @@ exercising pure-Python construction of the client and the generated schema model
 
 from lovekit.api.schema import (
     OffsetPaginationInput,
-    StreamDeclarationInput,
     StreamFilter,
     StreamKind,
 )
@@ -23,13 +22,6 @@ def test_stream_kind_values() -> None:
     assert StreamKind.VIDEO.value == "VIDEO"
     assert StreamKind.AUDIO.value == "AUDIO"
     assert StreamKind.DATA.value == "DATA"
-
-
-def test_stream_declaration_input_constructs() -> None:
-    """``StreamDeclarationInput`` builds from a key, a kind and a title."""
-    payload = StreamDeclarationInput(key="camera", kind=StreamKind.VIDEO, title="hello")
-    assert payload.kind == StreamKind.VIDEO.value
-    assert (payload.key, payload.title) == ("camera", "hello")
 
 
 def test_offset_pagination_input_constructs() -> None:

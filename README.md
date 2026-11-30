@@ -59,7 +59,13 @@ async with lovekit.publish([camera]) as live:
 A data stream carries small arrays that change fast: a spectrum, a trace, a profile.
 
 ```python
-from lovekit import AxisInput, AxisType, CalibrationInput, DataFormatInput, DataStreamInput
+from lovekit import (
+    AxisInput,
+    AxisType,
+    CalibrationInput,
+    DataFormatInput,
+    DataStreamInput,
+)
 
 spectrum = DataStreamInput(
     key="spectrum",
@@ -67,7 +73,9 @@ spectrum = DataStreamInput(
         dtype="float16",
         shape=(512,),
         axes=(AxisInput(name="wavelength", type=AxisType.SPECTRUM),),
-        calibration=(CalibrationInput(axis="wavelength", unit="nm", scale=0.78, offset=400.0),),
+        calibration=(
+            CalibrationInput(axis="wavelength", unit="nm", scale=0.78, offset=400.0),
+        ),
         unit="counts",
     ),
 )
